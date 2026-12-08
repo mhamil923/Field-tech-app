@@ -1701,6 +1701,16 @@ export default function ViewWorkOrder() {
     workOrder?.email ||
     '';
 
+  // Additional contacts (office vs on-site): JSON array of { label, phone, email }
+  const extraContacts = (() => {
+    let raw = workOrder?.extraContacts;
+    if (!raw) return [];
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { return []; }
+    }
+    return Array.isArray(raw) ? raw.filter((c) => c && (c.phone || c.email)) : [];
+  })();
+
   const billingAddress =
     workOrder?.billingAddress ||
     [
@@ -1803,6 +1813,33 @@ export default function ViewWorkOrder() {
                 <Text style={styles.detailValue}>—</Text>
               )}
             </View>
+
+            {extraContacts.length > 0 && (
+              <View style={[styles.detailCell, styles.detailCellFull]}>
+                <Text style={styles.detailLabel}>Additional Contacts</Text>
+                {extraContacts.map((c, i) => (
+                  <View
+                    key={i}
+                    style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: i === 0 ? 0 : 4 }}
+                  >
+                    {c.label ? (
+                      <Text style={[styles.detailValue, { fontWeight: '700' }]}>{c.label}: </Text>
+                    ) : null}
+                    {c.phone ? (
+                      <TouchableOpacity onPress={() => callNumber(c.phone)}>
+                        <Text style={[styles.detailValue, styles.linkText]}>{c.phone}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {c.phone && c.email ? <Text style={styles.detailValue}>  ·  </Text> : null}
+                    {c.email ? (
+                      <TouchableOpacity onPress={() => emailTo(c.email)}>
+                        <Text style={[styles.detailValue, styles.linkText]}>{c.email}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            )}
 
             {/* Full-width rows */}
             <View style={[styles.detailCell, styles.detailCellFull]}>
