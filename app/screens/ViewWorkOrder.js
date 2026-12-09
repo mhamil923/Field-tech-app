@@ -461,11 +461,25 @@ const SKETCH_HTML = `
   <script>
     const state = { tool: 'pen', page: null, drawing:false, last:null };
 
+    // When editing an uploaded drawn note, the app injects its JPEG here as a
+    // data URL; it becomes the locked base layer and new strokes go on top.
+    const BASE_IMG = __BASE_IMG__;
+
     function setup(){
+      const targetWidth=Math.min(900,Math.max(600,window.innerWidth-24));
+      if (BASE_IMG) {
+        const img=new Image();
+        img.onload=function(){ buildPage(Math.floor(targetWidth), Math.floor(targetWidth*(img.height/img.width)), img); };
+        img.onerror=function(){ buildPage(Math.floor(targetWidth), Math.floor(targetWidth*792/612), null); };
+        img.src=BASE_IMG;
+      } else {
+        buildPage(Math.floor(targetWidth), Math.floor(targetWidth*792/612), null);
+      }
+    }
+
+    function buildPage(W,H,baseImg){
       const container=document.getElementById('pages');
       const wrap=document.createElement('div'); wrap.className='pageWrap';
-      const targetWidth=Math.min(900,Math.max(600,window.innerWidth-24));
-      const ratio=792/612; const W=Math.floor(targetWidth); const H=Math.floor(targetWidth*ratio);
 
       const pageCanvas=document.createElement('canvas');
       pageCanvas.className='page';
@@ -484,6 +498,7 @@ const SKETCH_HTML = `
       const bctx=pageCanvas.getContext('2d');
       bctx.fillStyle='#FFFFFF';
       bctx.fillRect(0,0,W,H);
+      if(baseImg){ try{ bctx.drawImage(baseImg,0,0,W,H); }catch(e){} }
 
       const octx=overlay.getContext('2d');
       octx.lineCap='round';
@@ -585,6 +600,14 @@ const SKETCH_HTML = `
 </html>
 `;
 
+// Fills SKETCH_HTML's __BASE_IMG__ slot: null for a fresh drawing, or the
+// existing drawn note as a JPEG data URL when editing one.
+const buildSketchHtml = (baseB64) =>
+  SKETCH_HTML.replace(
+    '__BASE_IMG__',
+    JSON.stringify(baseB64 ? 'data:image/jpeg;base64,' + baseB64 : null)
+  );
+
 // Residential contract in-field signing surface: full legal name + signature pad.
 // Posts 'CONTRACT_SIGN:' + JSON.stringify({ name, sig }) where sig is a PNG data URL.
 const CONTRACT_SIGN_HTML = `
@@ -672,6 +695,11 @@ export default function ViewWorkOrder() {
 
   // Draw Notes (web sketch -> JPEG)
   const [sketchVisible, setSketchVisible] = useState(false);
+  // Editing an uploaded drawn note: its JPEG (base layer) + the key to replace.
+  // Key lives in a ref so onSketchMessage never sees a stale value.
+  const [sketchBaseB64, setSketchBaseB64] = useState(null);
+  const [sketchSession, setSketchSession] = useState(0);
+  const editingDrawKeyRef = useRef(null);
 
   // Annotate & Sign existing WO PDF
   const [annotateVisible, setAnnotateVisible] = useState(false);
@@ -1036,6 +1064,26 @@ export default function ViewWorkOrder() {
   /**
    * ✅ Correct delete (index MUST match backend photoPath order)
    */
+  // Edit an uploaded drawn note: download it, reopen the sketch pad with it as
+  // the base layer. On save the new version uploads FIRST, then the old
+  // attachment is removed — a failed upload never loses the original.
+  const startEditDrawNote = async (item) => {
+    try {
+      const target = FileSystem.cacheDirectory + `drawedit_${Date.now()}.jpg`;
+      await FileSystem.downloadAsync(item.url, target);
+      const b64 = await FileSystem.readAsStringAsync(target, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      editingDrawKeyRef.current = item.key;
+      setSketchBaseB64(b64);
+      setSketchSession((s) => s + 1);
+      setViewAttachmentsVisible(false);
+      setSketchVisible(true);
+    } catch (e) {
+      Alert.alert('Error', e?.message || 'Could not load the drawing for editing.');
+    }
+  };
+
   const handleDeleteAttachment = (attachmentIndex) => {
     if (attachmentIndex < 0 || attachmentIndex >= attachmentKeys.length) return;
     const key = attachmentKeys[attachmentIndex];
@@ -1544,6 +1592,8 @@ export default function ViewWorkOrder() {
 
     if (msg === 'CLOSE') {
       setSketchVisible(false);
+      editingDrawKeyRef.current = null;
+      setSketchBaseB64(null);
       return;
     }
 
@@ -1577,10 +1627,29 @@ export default function ViewWorkOrder() {
           },
         });
 
+        // Editing an existing drawn note: the new version is uploaded, so the
+        // old attachment can go. A failed delete just leaves both versions.
+        const replacedKey = editingDrawKeyRef.current;
+        if (replacedKey) {
+          try {
+            await api.delete(`/work-orders/${workOrderId}/attachments`, {
+              data: { key: replacedKey },
+              headers: { 'Content-Type': 'application/json', ...authHeaders() },
+            });
+          } catch (delErr) {
+            console.warn('[draw edit] old version delete failed:', delErr?.message);
+          }
+          editingDrawKeyRef.current = null;
+        }
+        setSketchBaseB64(null);
+
         setSketchVisible(false);
         await fetchWorkOrder();
         setHasAddedContentThisSession(true);
-        Alert.alert('Uploaded', 'Drawing note uploaded.');
+        Alert.alert(
+          replacedKey ? 'Updated' : 'Uploaded',
+          replacedKey ? 'Drawing note updated.' : 'Drawing note uploaded.'
+        );
       } catch (e) {
         Alert.alert('Upload Error', e?.message || 'Failed to upload drawing note.');
       }
@@ -2011,7 +2080,15 @@ export default function ViewWorkOrder() {
             <Text style={styles.actionSub}>Text note</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.actionTile} onPress={() => setSketchVisible(true)}>
+          <TouchableOpacity
+            style={styles.actionTile}
+            onPress={() => {
+              editingDrawKeyRef.current = null;
+              setSketchBaseB64(null);
+              setSketchSession((s) => s + 1);
+              setSketchVisible(true);
+            }}
+          >
             <View style={styles.actionIconCircle}>
               <Text style={styles.actionIcon}>🎨</Text>
             </View>
@@ -2176,6 +2253,16 @@ export default function ViewWorkOrder() {
                         </View>
                       </TouchableOpacity>
 
+                      {item.kind === 'draw' ? (
+                        <TouchableOpacity
+                          style={[styles.deleteIcon, { right: 38, backgroundColor: '#2563EB' }]}
+                          onPress={() => startEditDrawNote(item)}
+                          hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
+                        >
+                          <Text style={styles.deleteText}>✎</Text>
+                        </TouchableOpacity>
+                      ) : null}
+
                       <TouchableOpacity
                         style={styles.deleteIcon}
                         onPress={() => handleDeleteAttachment(index)}
@@ -2275,8 +2362,9 @@ export default function ViewWorkOrder() {
       <Modal visible={sketchVisible} animationType="slide" onRequestClose={() => setSketchVisible(false)}>
         <View style={{ flex: 1, backgroundColor: '#000', paddingTop: Platform.OS === 'ios' ? 54 : 10 }}>
           <WebView
+            key={sketchSession}
             originWhitelist={['*']}
-            source={{ html: SKETCH_HTML }}
+            source={{ html: buildSketchHtml(sketchBaseB64) }}
             javaScriptEnabled
             domStorageEnabled
             scrollEnabled
