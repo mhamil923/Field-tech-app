@@ -546,7 +546,7 @@ function extractSketchData(jpegB64){
       if(marker===0xFE){
         var seg=bytes.subarray(o+4,o+2+len);
         var headTxt=dec.decode(seg.subarray(0,Math.min(40,seg.length)));
-        var m=headTxt.match(/^FCGS1:(\d+)\/(\d+):/);
+        var m=headTxt.match(/^FCGS1:(\\d+)\\/(\\d+):/);
         if(m){ total=parseInt(m[2],10); parts[parseInt(m[1],10)]=seg.subarray(m[0].length); }
       }
       o+=2+len;
