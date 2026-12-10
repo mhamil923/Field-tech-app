@@ -438,180 +438,541 @@ const SKETCH_HTML = `
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
 <title>Draw Note</title>
 <style>
-  html,body { margin:0; padding:0; background:#000; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; height:100%; overflow-y:auto; -webkit-overflow-scrolling:touch; }
-  #toolbar { position: sticky; top: 0; z-index: 1000; background: #111827; color:#fff; display:flex; gap:8px; align-items:center; padding:8px 10px; flex-wrap: wrap; }
-  #toolbar button { background:#374151; border:0; color:#fff; padding:8px 10px; border-radius:6px; font-weight:600; }
-  #toolbar button.primary { background:#2563EB; }
-  #pages { padding: 8px; }
-  .pageWrap { position:relative; margin: 0 auto 16px; max-width: 900px; }
-  canvas.page { width:100%; height:auto; display:block; background:#ffffff; border-radius:6px; }
-  canvas.overlay { position:absolute; left:0; top:0; pointer-events:auto; }
+  html,body { margin:0; padding:0; background:#0b1220; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; height:100%; overflow:hidden; }
+  #bar1,#bar2 { background:#111827; color:#fff; display:flex; gap:6px; align-items:center; padding:6px 8px; flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  #bar2 { border-top:1px solid #1f2937; }
+  button { background:#374151; border:0; color:#fff; padding:9px 11px; border-radius:8px; font-weight:600; font-size:14px; flex:0 0 auto; }
+  button.active { background:#2563EB; }
+  button.primary { background:#16a34a; }
+  button.danger { background:#b91c1c; }
+  .swatch { width:30px; height:30px; border-radius:15px; border:2px solid transparent; padding:0; }
+  .swatch.active { border-color:#ffffff; }
+  #stage { position:relative; display:flex; align-items:center; justify-content:center; }
+  #cv { background:#fff; border-radius:4px; touch-action:none; display:block; }
+  #textbox { position:absolute; display:none; font-size:18px; padding:4px 6px; border:2px solid #2563EB; border-radius:6px; outline:none; background:#fff; color:#111; min-width:120px; }
+  #bgmenu { position:absolute; display:none; background:#111827; border:1px solid #374151; border-radius:10px; padding:6px; z-index:50; }
+  #bgmenu button { display:block; width:100%; margin:4px 0; text-align:left; }
+  #toast { position:absolute; left:50%; transform:translateX(-50%); bottom:14px; background:rgba(17,24,39,.92); color:#fff; padding:8px 14px; border-radius:10px; font-size:13px; display:none; }
 </style>
 </head>
 <body>
-  <div id="toolbar">
-    <button id="pen">Pen</button>
-    <button id="erase">Erase</button>
-    <button id="undo">Undo</button>
-    <button id="clear">Clear</button>
-    <div style="flex:1"></div>
-    <button id="close">Close</button>
-    <button id="save" class="primary">Save & Upload</button>
+  <div id="bar1">
+    <button id="t-select">Select</button>
+    <button id="t-pen" class="active">Pen</button>
+    <button id="t-line">Line</button>
+    <button id="t-rect">Rect</button>
+    <button id="t-ellipse">Circle</button>
+    <button id="t-arrow">Arrow</button>
+    <button id="t-text">Text</button>
+    <button id="t-erase">Erase</button>
+    <button id="b-delete" class="danger" style="display:none">Delete</button>
   </div>
-  <div id="pages"></div>
+  <div id="bar2">
+    <button class="swatch active" id="c0" style="background:#111111"></button>
+    <button class="swatch" id="c1" style="background:#dc2626"></button>
+    <button class="swatch" id="c2" style="background:#2563eb"></button>
+    <button class="swatch" id="c3" style="background:#16a34a"></button>
+    <button id="w-s">Thin</button>
+    <button id="w-m" class="active">Med</button>
+    <button id="w-l">Thick</button>
+    <button id="b-undo">Undo</button>
+    <button id="b-redo">Redo</button>
+    <button id="b-bg">BG</button>
+    <div style="flex:1"></div>
+    <button id="b-close">Close</button>
+    <button id="b-save" class="primary">Save &amp; Upload</button>
+  </div>
+  <div id="stage">
+    <canvas id="cv"></canvas>
+    <input id="textbox" type="text" placeholder="Type label..." autocomplete="off" />
+    <div id="bgmenu">
+      <button id="bg-blank">Blank page</button>
+      <button id="bg-grid">Grid paper</button>
+      <button id="bg-photo">Photo from this WO...</button>
+    </div>
+    <div id="toast"></div>
+  </div>
 
-  <script>
-    const state = { tool: 'pen', page: null, drawing:false, last:null };
+<script>
+'use strict';
+/* FCG Draw Notes v2: object-based sketch editor.
+   Objects live as JSON; on save the flattened JPEG carries the JSON inside
+   standard COM metadata segments (magic FCGS1), so one file serves both the
+   CRM (plain image) and the app (fully re-editable). */
 
-    // When editing an uploaded drawn note, the app injects its JPEG here as a
-    // data URL; it becomes the locked base layer and new strokes go on top.
-    const BASE_IMG = __BASE_IMG__;
+var INIT = __INIT_PAYLOAD__;
 
-    function setup(){
-      const targetWidth=Math.min(900,Math.max(600,window.innerWidth-24));
-      if (BASE_IMG) {
-        const img=new Image();
-        img.onload=function(){ buildPage(Math.floor(targetWidth), Math.floor(targetWidth*(img.height/img.width)), img); };
-        img.onerror=function(){ buildPage(Math.floor(targetWidth), Math.floor(targetWidth*792/612), null); };
-        img.src=BASE_IMG;
-      } else {
-        buildPage(Math.floor(targetWidth), Math.floor(targetWidth*792/612), null);
+var RN = { post: function(m){ if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(m); } };
+
+/* ---------------- JPEG COM embed/extract ---------------- */
+function b64ToBytes(b64){ var bin=atob(b64); var a=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); return a; }
+function bytesToB64(bytes){ var bin=''; var CH=0x8000; for(var i=0;i<bytes.length;i+=CH){ bin+=String.fromCharCode.apply(null, bytes.subarray(i,Math.min(i+CH,bytes.length))); } return btoa(bin); }
+
+function embedSketchData(jpegB64, jsonStr){
+  var bytes=b64ToBytes(jpegB64);
+  var enc=new TextEncoder().encode(jsonStr);
+  var MAX=60000;
+  var n=Math.max(1, Math.ceil(enc.length/MAX));
+  var chunks=[];
+  for(var i=0;i<n;i++){
+    var part=enc.subarray(i*MAX,(i+1)*MAX);
+    var head=new TextEncoder().encode('FCGS1:'+i+'/'+n+':');
+    var payload=new Uint8Array(head.length+part.length);
+    payload.set(head,0); payload.set(part,head.length);
+    chunks.push(payload);
+  }
+  var total=bytes.length; for(var j=0;j<chunks.length;j++) total+=4+chunks[j].length;
+  var out=new Uint8Array(total);
+  out[0]=0xFF; out[1]=0xD8; var o=2;
+  for(var k=0;k<chunks.length;k++){
+    var c=chunks[k]; var len=c.length+2;
+    out[o++]=0xFF; out[o++]=0xFE; out[o++]=(len>>8)&0xFF; out[o++]=len&0xFF;
+    out.set(c,o); o+=c.length;
+  }
+  out.set(bytes.subarray(2),o);
+  return bytesToB64(out);
+}
+
+function extractSketchData(jpegB64){
+  try{
+    var bytes=b64ToBytes(jpegB64);
+    if(bytes[0]!==0xFF||bytes[1]!==0xD8) return null;
+    var o=2, dec=new TextDecoder(), total=0, parts={};
+    while(o+4<=bytes.length && bytes[o]===0xFF){
+      var marker=bytes[o+1];
+      if(marker===0xDA) break;
+      if(marker>=0xD0&&marker<=0xD9){o+=2;continue;}
+      var len=(bytes[o+2]<<8)|bytes[o+3];
+      if(marker===0xFE){
+        var seg=bytes.subarray(o+4,o+2+len);
+        var headTxt=dec.decode(seg.subarray(0,Math.min(40,seg.length)));
+        var m=headTxt.match(/^FCGS1:(\d+)\/(\d+):/);
+        if(m){ total=parseInt(m[2],10); parts[parseInt(m[1],10)]=seg.subarray(m[0].length); }
       }
+      o+=2+len;
     }
+    if(!total) return null;
+    var size=0, i;
+    for(i=0;i<total;i++){ if(!parts[i]) return null; size+=parts[i].length; }
+    var all=new Uint8Array(size); var p=0;
+    for(i=0;i<total;i++){ all.set(parts[i],p); p+=parts[i].length; }
+    return JSON.parse(new TextDecoder().decode(all));
+  }catch(e){ return null; }
+}
 
-    function buildPage(W,H,baseImg){
-      const container=document.getElementById('pages');
-      const wrap=document.createElement('div'); wrap.className='pageWrap';
+/* ---------------- document + state ---------------- */
+var doc = { v:1, bg:{type:'blank'}, w:900, h:1165, objects:[] };
+var sel = -1;
+var undoStack=[], redoStack=[];
+var state = { tool:'pen', color:'#111111', width:5, drawing:false, gesture:null };
+var bgPhotoImg = null;   // Image for bg photo
+var cv, ctx, stageEl, textbox, bgmenu;
 
-      const pageCanvas=document.createElement('canvas');
-      pageCanvas.className='page';
-      pageCanvas.width=W; pageCanvas.height=H;
-      wrap.appendChild(pageCanvas);
+function snapshot(){ undoStack.push(JSON.stringify({bg:doc.bg,objects:doc.objects})); if(undoStack.length>50) undoStack.shift(); redoStack.length=0; }
+function restore(s){ var d=JSON.parse(s); doc.bg=d.bg; doc.objects=d.objects; sel=-1; if(doc.bg.type==='photo'&&!bgPhotoImg){ requestBg(doc.bg.key); } render(); updateDeleteBtn(); }
 
-      const overlay=document.createElement('canvas');
-      overlay.className='overlay';
-      overlay.width=W; overlay.height=H;
-      overlay.style.width=pageCanvas.style.width='100%';
-      overlay.style.height=pageCanvas.style.height='auto';
-      wrap.appendChild(overlay);
+function toast(msg){ var t=document.getElementById('toast'); t.textContent=msg; t.style.display='block'; setTimeout(function(){t.style.display='none';},2600); }
 
-      container.appendChild(wrap);
+/* ---------------- canvas sizing ---------------- */
+function fitCanvas(){
+  var barH=document.getElementById('bar1').offsetHeight+document.getElementById('bar2').offsetHeight;
+  var availW=window.innerWidth, availH=window.innerHeight-barH;
+  stageEl.style.height=availH+'px';
+  var scale=Math.min(availW/doc.w, availH/doc.h);
+  cv.style.width=Math.floor(doc.w*scale)+'px';
+  cv.style.height=Math.floor(doc.h*scale)+'px';
+}
+function setDocSize(w,h){ doc.w=Math.round(w); doc.h=Math.round(h); cv.width=doc.w; cv.height=doc.h; fitCanvas(); }
 
-      const bctx=pageCanvas.getContext('2d');
-      bctx.fillStyle='#FFFFFF';
-      bctx.fillRect(0,0,W,H);
-
-      const octx=overlay.getContext('2d');
-      octx.lineCap='round';
-      octx.lineJoin='round';
-      octx.strokeStyle='#000';
-      // When editing, the existing drawing goes on the EDITABLE overlay layer,
-      // so pen/erase/undo/clear treat old strokes exactly like new ones.
-      // Erasing punches through to the white page beneath = true erase.
-      if(baseImg){ try{ octx.drawImage(baseImg,0,0,W,H); }catch(e){} }
-
-      state.page={pageCanvas,overlayCanvas:overlay,overlayCtx:octx,strokes:[]};
-
-      overlay.addEventListener('mousedown',start);
-      overlay.addEventListener('mousemove',move);
-      window.addEventListener('mouseup',end);
-
-      overlay.addEventListener('touchstart',start,{passive:false});
-      overlay.addEventListener('touchmove',move,{passive:false});
-      overlay.addEventListener('touchend',end,{passive:false});
-
-      function start(ev){
-        ev.preventDefault();
-        state.drawing=true;
-        state.last=getPos(ev);
-        pushUndo();
-      }
-
-      function move(ev){
-        if(!state.drawing) return;
-        ev.preventDefault();
-        const pt=getPos(ev);
-        draw(state.last, pt);
-        state.last=pt;
-      }
-
-      function end(){ state.drawing=false; }
-
-      function getPos(ev){
-        const t=(ev.touches?ev.touches[0]:ev);
-        const r=overlay.getBoundingClientRect();
-        return {
-          x:(t.clientX-r.left)*(overlay.width/r.width),
-          y:(t.clientY-r.top)*(overlay.height/r.height)
-        };
-      }
-
-      function draw(a,b){
-        const w=2.2;
-        const erase=(state.tool==='erase');
-        octx.save();
-        octx.globalCompositeOperation=erase?'destination-out':'source-over';
-        octx.lineWidth=erase?16:w;
-        octx.beginPath();
-        octx.moveTo(a.x,a.y);
-        octx.lineTo(b.x,b.y);
-        octx.stroke();
-        octx.restore();
-      }
-
-      function pushUndo(){
-        try{
-          const snap=octx.getImageData(0,0,overlay.width,overlay.height);
-          state.page.strokes.push(snap);
-          if(state.page.strokes.length>50) state.page.strokes.shift();
-        }catch(e){}
-      }
-
-      document.getElementById('undo').addEventListener('click',()=>{
-        const s=state.page.strokes.pop();
-        if(s) state.page.overlayCtx.putImageData(s,0,0);
-      });
-
-      document.getElementById('clear').addEventListener('click',()=>{
-        pushUndo();
-        octx.clearRect(0,0,overlay.width,overlay.height);
-      });
+/* ---------------- rendering ---------------- */
+function drawArrowHead(c,x1,y1,x2,y2,w){
+  var ang=Math.atan2(y2-y1,x2-x1), L=Math.max(12,w*3.5), A=0.46;
+  c.beginPath();
+  c.moveTo(x2,y2); c.lineTo(x2-L*Math.cos(ang-A), y2-L*Math.sin(ang-A));
+  c.moveTo(x2,y2); c.lineTo(x2-L*Math.cos(ang+A), y2-L*Math.sin(ang+A));
+  c.stroke();
+}
+function renderObject(c,ob){
+  c.save();
+  c.strokeStyle=ob.color||'#111'; c.fillStyle=ob.color||'#111';
+  c.lineWidth=ob.width||5; c.lineCap='round'; c.lineJoin='round';
+  if(ob.t==='pen'){
+    var p=ob.pts; if(p.length===1){ c.beginPath(); c.arc(p[0][0],p[0][1],c.lineWidth/2,0,6.3); c.fill(); }
+    else{ c.beginPath(); c.moveTo(p[0][0],p[0][1]);
+      for(var i=1;i<p.length-1;i++){ var mx=(p[i][0]+p[i+1][0])/2, my=(p[i][1]+p[i+1][1])/2; c.quadraticCurveTo(p[i][0],p[i][1],mx,my); }
+      c.lineTo(p[p.length-1][0],p[p.length-1][1]); c.stroke(); }
+  } else if(ob.t==='line'){ c.beginPath(); c.moveTo(ob.x1,ob.y1); c.lineTo(ob.x2,ob.y2); c.stroke(); }
+  else if(ob.t==='arrow'){ c.beginPath(); c.moveTo(ob.x1,ob.y1); c.lineTo(ob.x2,ob.y2); c.stroke(); drawArrowHead(c,ob.x1,ob.y1,ob.x2,ob.y2,c.lineWidth); }
+  else if(ob.t==='rect'){ c.strokeRect(ob.x,ob.y,ob.w,ob.h); }
+  else if(ob.t==='ellipse'){ c.beginPath(); c.ellipse(ob.cx,ob.cy,Math.abs(ob.rx),Math.abs(ob.ry),0,0,6.3); c.stroke(); }
+  else if(ob.t==='text'){ c.font='600 '+ob.size+'px -apple-system, Helvetica, Arial'; c.textBaseline='top'; c.fillText(ob.text,ob.x,ob.y); }
+  else if(ob.t==='image'&&ob._img){ c.drawImage(ob._img,ob.x,ob.y,ob.w,ob.h); }
+  c.restore();
+}
+function renderBg(c){
+  c.fillStyle='#ffffff'; c.fillRect(0,0,doc.w,doc.h);
+  if(doc.bg.type==='grid'){
+    c.save();
+    for(var g=0;g<2;g++){
+      c.strokeStyle=g?'#cbd5e1':'#e2e8f0'; c.lineWidth=1; var step=g?125:25;
+      c.beginPath();
+      for(var x=step;x<doc.w;x+=step){ c.moveTo(x,0); c.lineTo(x,doc.h); }
+      for(var y=step;y<doc.h;y+=step){ c.moveTo(0,y); c.lineTo(doc.w,y); }
+      c.stroke();
     }
+    c.restore();
+  } else if(doc.bg.type==='photo'&&bgPhotoImg){
+    try{ c.drawImage(bgPhotoImg,0,0,doc.w,doc.h); }catch(e){}
+  }
+}
+function objBBox(ob){
+  if(ob.t==='pen'){ var xs=ob.pts.map(function(p){return p[0];}), ys=ob.pts.map(function(p){return p[1];});
+    return {x:Math.min.apply(null,xs),y:Math.min.apply(null,ys),w:Math.max.apply(null,xs)-Math.min.apply(null,xs),h:Math.max.apply(null,ys)-Math.min.apply(null,ys)}; }
+  if(ob.t==='line'||ob.t==='arrow') return {x:Math.min(ob.x1,ob.x2),y:Math.min(ob.y1,ob.y2),w:Math.abs(ob.x2-ob.x1),h:Math.abs(ob.y2-ob.y1)};
+  if(ob.t==='rect'||ob.t==='image') return {x:ob.x,y:ob.y,w:ob.w,h:ob.h};
+  if(ob.t==='ellipse') return {x:ob.cx-Math.abs(ob.rx),y:ob.cy-Math.abs(ob.ry),w:2*Math.abs(ob.rx),h:2*Math.abs(ob.ry)};
+  if(ob.t==='text'){ ctx.font='600 '+ob.size+'px -apple-system, Helvetica, Arial'; var w=ctx.measureText(ob.text).width; return {x:ob.x,y:ob.y,w:w,h:ob.size*1.25}; }
+  return {x:0,y:0,w:0,h:0};
+}
+function handlesFor(ob){
+  if(ob.t==='line'||ob.t==='arrow') return [{k:'p1',x:ob.x1,y:ob.y1},{k:'p2',x:ob.x2,y:ob.y2}];
+  if(ob.t==='rect'||ob.t==='image'){ var b=objBBox(ob); return [{k:'tl',x:b.x,y:b.y},{k:'tr',x:b.x+b.w,y:b.y},{k:'bl',x:b.x,y:b.y+b.h},{k:'br',x:b.x+b.w,y:b.y+b.h}]; }
+  if(ob.t==='ellipse') return [{k:'e',x:ob.cx+Math.abs(ob.rx),y:ob.cy},{k:'s',x:ob.cx,y:ob.cy+Math.abs(ob.ry)}];
+  return [];
+}
+function render(){
+  renderBg(ctx);
+  for(var i=0;i<doc.objects.length;i++) renderObject(ctx,doc.objects[i]);
+  if(sel>=0&&doc.objects[sel]){
+    var b=objBBox(doc.objects[sel]);
+    ctx.save();
+    ctx.strokeStyle='#2563EB'; ctx.lineWidth=1.6; ctx.setLineDash([6,4]);
+    ctx.strokeRect(b.x-6,b.y-6,b.w+12,b.h+12);
+    ctx.setLineDash([]);
+    var hs=handlesFor(doc.objects[sel]);
+    for(var j=0;j<hs.length;j++){ ctx.fillStyle='#ffffff'; ctx.strokeStyle='#2563EB'; ctx.lineWidth=2;
+      ctx.fillRect(hs[j].x-7,hs[j].y-7,14,14); ctx.strokeRect(hs[j].x-7,hs[j].y-7,14,14); }
+    ctx.restore();
+  }
+}
 
-    function saveAsJPEG(){
-      const { pageCanvas, overlayCanvas } = state.page;
-      const merged=document.createElement('canvas');
-      merged.width=pageCanvas.width;
-      merged.height=pageCanvas.height;
+/* ---------------- hit testing ---------------- */
+function distSeg(px,py,x1,y1,x2,y2){
+  var dx=x2-x1, dy=y2-y1, L2=dx*dx+dy*dy;
+  var t=L2? Math.max(0,Math.min(1,((px-x1)*dx+(py-y1)*dy)/L2)):0;
+  var qx=x1+t*dx, qy=y1+t*dy;
+  return Math.hypot(px-qx,py-qy);
+}
+function hitStroke(ob,x,y,tol){
+  if(ob.t==='pen'){ for(var i=0;i<ob.pts.length-1;i++){ if(distSeg(x,y,ob.pts[i][0],ob.pts[i][1],ob.pts[i+1][0],ob.pts[i+1][1])<=tol) return true; } return ob.pts.length===1 && Math.hypot(x-ob.pts[0][0],y-ob.pts[0][1])<=tol; }
+  if(ob.t==='line'||ob.t==='arrow') return distSeg(x,y,ob.x1,ob.y1,ob.x2,ob.y2)<=tol;
+  if(ob.t==='rect'){ var b=objBBox(ob);
+    return distSeg(x,y,b.x,b.y,b.x+b.w,b.y)<=tol||distSeg(x,y,b.x,b.y+b.h,b.x+b.w,b.y+b.h)<=tol||distSeg(x,y,b.x,b.y,b.x,b.y+b.h)<=tol||distSeg(x,y,b.x+b.w,b.y,b.x+b.w,b.y+b.h)<=tol; }
+  if(ob.t==='ellipse'){ var rx=Math.abs(ob.rx)||1, ry=Math.abs(ob.ry)||1;
+    var v=Math.pow((x-ob.cx)/rx,2)+Math.pow((y-ob.cy)/ry,2);
+    var inner=Math.pow((x-ob.cx)/(rx+tol),2)+Math.pow((y-ob.cy)/(ry+tol),2);
+    var outer=rx>tol&&ry>tol? Math.pow((x-ob.cx)/(rx-tol),2)+Math.pow((y-ob.cy)/(ry-tol),2):99;
+    return inner<=1&&outer>=1; }
+  if(ob.t==='text'||ob.t==='image'){ var bb=objBBox(ob); return x>=bb.x-tol&&x<=bb.x+bb.w+tol&&y>=bb.y-tol&&y<=bb.y+bb.h+tol; }
+  return false;
+}
+function hitSelect(ob,x,y){
+  if(ob.t==='rect'||ob.t==='ellipse'||ob.t==='image'||ob.t==='text'){ var b=objBBox(ob); return x>=b.x-8&&x<=b.x+b.w+8&&y>=b.y-8&&y<=b.y+b.h+8; }
+  return hitStroke(ob,x,y,Math.max(10,(ob.width||5)+6));
+}
+function topHit(x,y,fn){ for(var i=doc.objects.length-1;i>=0;i--){ if(fn(doc.objects[i],x,y)) return i; } return -1; }
 
-      const mctx=merged.getContext('2d');
-      mctx.drawImage(pageCanvas,0,0);
-      mctx.drawImage(overlayCanvas,0,0);
+/* ---------------- move / resize ---------------- */
+function moveObject(ob,dx,dy){
+  if(ob.t==='pen'){ for(var i=0;i<ob.pts.length;i++){ ob.pts[i][0]+=dx; ob.pts[i][1]+=dy; } }
+  else if(ob.t==='line'||ob.t==='arrow'){ ob.x1+=dx; ob.y1+=dy; ob.x2+=dx; ob.y2+=dy; }
+  else if(ob.t==='rect'||ob.t==='image'||ob.t==='text'){ ob.x+=dx; ob.y+=dy; }
+  else if(ob.t==='ellipse'){ ob.cx+=dx; ob.cy+=dy; }
+}
+function resizeObject(ob,hk,x,y){
+  if(ob.t==='line'||ob.t==='arrow'){ if(hk==='p1'){ob.x1=x;ob.y1=y;} else {ob.x2=x;ob.y2=y;} return; }
+  if(ob.t==='rect'||ob.t==='image'){
+    var b=objBBox(ob), x2=b.x+b.w, y2=b.y+b.h;
+    if(hk==='tl'){ ob.x=x; ob.y=y; ob.w=x2-x; ob.h=y2-y; }
+    if(hk==='tr'){ ob.y=y; ob.w=x-b.x; ob.h=y2-y; }
+    if(hk==='bl'){ ob.x=x; ob.w=x2-x; ob.h=y-b.y; }
+    if(hk==='br'){ ob.w=x-b.x; ob.h=y-b.y; }
+    if(ob.w<0){ ob.x+=ob.w; ob.w=-ob.w; } if(ob.h<0){ ob.y+=ob.h; ob.h=-ob.h; }
+    return;
+  }
+  if(ob.t==='ellipse'){ if(hk==='e') ob.rx=Math.max(4,Math.abs(x-ob.cx)); else ob.ry=Math.max(4,Math.abs(y-ob.cy)); }
+}
 
-      const dataUrl=merged.toDataURL('image/jpeg',0.92);
-      const b64=dataUrl.split(',')[1];
-      window.ReactNativeWebView?.postMessage('IMAGE:'+b64);
+/* ---------------- pointer handling ---------------- */
+function evPos(ev){
+  var r=cv.getBoundingClientRect();
+  return { x:(ev.clientX-r.left)*(doc.w/r.width), y:(ev.clientY-r.top)*(doc.h/r.height) };
+}
+function onDown(ev){
+  if(ev.button!==undefined&&ev.button!==0) return;
+  ev.preventDefault();
+  hideBgMenu();
+  if(textbox.style.display==='block'){ commitText(); return; }
+  var p=evPos(ev);
+  state.drawing=true;
+  if(state.tool==='pen'){ snapshot(); state.gesture={t:'pen',pts:[[Math.round(p.x),Math.round(p.y)]]}; }
+  else if(state.tool==='line'||state.tool==='arrow'){ snapshot(); state.gesture={t:state.tool,x1:p.x,y1:p.y,x2:p.x,y2:p.y}; }
+  else if(state.tool==='rect'){ snapshot(); state.gesture={t:'rect',ax:p.x,ay:p.y,x:p.x,y:p.y,w:0,h:0}; }
+  else if(state.tool==='ellipse'){ snapshot(); state.gesture={t:'ellipse',cx:p.x,cy:p.y,rx:0,ry:0}; }
+  else if(state.tool==='erase'){ snapshot(); state.gesture={t:'erase',removed:0}; eraseAt(p.x,p.y); }
+  else if(state.tool==='text'){ openTextBox(p.x,p.y); state.drawing=false; }
+  else if(state.tool==='select'){
+    if(sel>=0&&doc.objects[sel]){
+      var hs=handlesFor(doc.objects[sel]);
+      for(var i=0;i<hs.length;i++){ if(Math.hypot(p.x-hs[i].x,p.y-hs[i].y)<=16){ snapshot(); state.gesture={t:'resize',hk:hs[i].k}; return; } }
     }
+    var idx=topHit(p.x,p.y,hitSelect);
+    if(idx>=0){
+      if(idx===sel&&doc.objects[idx].t==='text'&&state.lastTapSel===idx&&(Date.now()-(state.lastTapAt||0))<450){ editTextObject(idx); state.drawing=false; return; }
+      sel=idx; snapshot(); state.gesture={t:'move',lx:p.x,ly:p.y};
+      state.lastTapSel=idx; state.lastTapAt=Date.now();
+    } else { sel=-1; state.gesture=null; }
+    updateDeleteBtn(); render();
+  }
+}
+function onMove(ev){
+  if(!state.drawing||!state.gesture) return;
+  ev.preventDefault();
+  var p=evPos(ev), g=state.gesture;
+  if(g.t==='pen'){
+    var lp=g.pts[g.pts.length-1];
+    if(Math.hypot(p.x-lp[0],p.y-lp[1])>=2.2) g.pts.push([Math.round(p.x),Math.round(p.y)]);
+    render(); renderObject(ctx,{t:'pen',pts:g.pts,color:state.color,width:state.width});
+  } else if(g.t==='line'||g.t==='arrow'){
+    g.x2=p.x; g.y2=p.y; render();
+    renderObject(ctx,{t:g.t,x1:g.x1,y1:g.y1,x2:g.x2,y2:g.y2,color:state.color,width:state.width});
+  } else if(g.t==='rect'){
+    g.x=Math.min(g.ax,p.x); g.y=Math.min(g.ay,p.y); g.w=Math.abs(p.x-g.ax); g.h=Math.abs(p.y-g.ay);
+    render(); renderObject(ctx,{t:'rect',x:g.x,y:g.y,w:g.w,h:g.h,color:state.color,width:state.width});
+  } else if(g.t==='ellipse'){
+    g.rx=Math.abs(p.x-g.cx); g.ry=Math.abs(p.y-g.cy);
+    render(); renderObject(ctx,{t:'ellipse',cx:g.cx,cy:g.cy,rx:g.rx,ry:g.ry,color:state.color,width:state.width});
+  } else if(g.t==='erase'){ eraseAt(p.x,p.y); }
+  else if(g.t==='move'&&sel>=0){ moveObject(doc.objects[sel],p.x-g.lx,p.y-g.ly); g.lx=p.x; g.ly=p.y; render(); }
+  else if(g.t==='resize'&&sel>=0){ resizeObject(doc.objects[sel],g.hk,p.x,p.y); render(); }
+}
+function onUp(ev){
+  if(!state.drawing) return;
+  state.drawing=false;
+  var g=state.gesture; state.gesture=null;
+  if(!g) return;
+  if(g.t==='pen'&&g.pts.length>=1) doc.objects.push({t:'pen',pts:g.pts,color:state.color,width:state.width});
+  else if((g.t==='line'||g.t==='arrow')&&Math.hypot(g.x2-g.x1,g.y2-g.y1)>=6)
+    doc.objects.push({t:g.t,x1:Math.round(g.x1),y1:Math.round(g.y1),x2:Math.round(g.x2),y2:Math.round(g.y2),color:state.color,width:state.width});
+  else if(g.t==='rect'&&g.w>=6&&g.h>=6)
+    doc.objects.push({t:'rect',x:Math.round(g.x),y:Math.round(g.y),w:Math.round(g.w),h:Math.round(g.h),color:state.color,width:state.width});
+  else if(g.t==='ellipse'&&g.rx>=4&&g.ry>=4)
+    doc.objects.push({t:'ellipse',cx:Math.round(g.cx),cy:Math.round(g.cy),rx:Math.round(g.rx),ry:Math.round(g.ry),color:state.color,width:state.width});
+  else if(g.t==='erase'&&g.removed===0){ undoStack.pop(); }
+  else if(g.t==='pen'||g.t==='line'||g.t==='arrow'||g.t==='rect'||g.t==='ellipse'){ undoStack.pop(); }
+  render();
+}
+function eraseAt(x,y){
+  var idx=topHit(x,y,function(ob,px,py){ return hitStroke(ob,px,py,Math.max(12,(ob.width||5)+8)); });
+  if(idx>=0){ doc.objects.splice(idx,1); if(sel===idx) sel=-1; else if(sel>idx) sel--; state.gesture.removed++; updateDeleteBtn(); render(); }
+}
 
-    window.addEventListener('DOMContentLoaded',()=>{
-      document.getElementById('pen').addEventListener('click',()=>state.tool='pen');
-      document.getElementById('erase').addEventListener('click',()=>state.tool='erase');
-      document.getElementById('save').addEventListener('click',saveAsJPEG);
-      document.getElementById('close').addEventListener('click',()=>window.ReactNativeWebView?.postMessage('CLOSE'));
-      setup();
-    });
-  </script>
+/* ---------------- text ---------------- */
+var textCtx={x:0,y:0,editIdx:-1};
+function textSizeForWidth(){ return state.width<=2.5?20:(state.width<=5?28:40); }
+function openTextBox(x,y){
+  textCtx.x=x; textCtx.y=y; textCtx.editIdx=-1;
+  var r=cv.getBoundingClientRect(), stage=stageEl.getBoundingClientRect();
+  textbox.style.left=(r.left-stage.left + x*(r.width/doc.w))+'px';
+  textbox.style.top=(r.top-stage.top + y*(r.height/doc.h))+'px';
+  textbox.value='';
+  textbox.style.display='block';
+  setTimeout(function(){ textbox.focus(); },50);
+}
+function editTextObject(idx){
+  var ob=doc.objects[idx];
+  textCtx.editIdx=idx; textCtx.x=ob.x; textCtx.y=ob.y;
+  var r=cv.getBoundingClientRect(), stage=stageEl.getBoundingClientRect();
+  textbox.style.left=(r.left-stage.left + ob.x*(r.width/doc.w))+'px';
+  textbox.style.top=(r.top-stage.top + ob.y*(r.height/doc.h))+'px';
+  textbox.value=ob.text;
+  textbox.style.display='block';
+  setTimeout(function(){ textbox.focus(); },50);
+}
+function commitText(){
+  var v=(textbox.value||'').trim();
+  textbox.style.display='none';
+  if(textCtx.editIdx>=0){
+    snapshot();
+    if(v) doc.objects[textCtx.editIdx].text=v; else { doc.objects.splice(textCtx.editIdx,1); sel=-1; }
+  } else if(v){
+    snapshot();
+    doc.objects.push({t:'text',x:Math.round(textCtx.x),y:Math.round(textCtx.y),text:v,color:state.color,size:textSizeForWidth()});
+  }
+  textCtx.editIdx=-1; updateDeleteBtn(); render();
+}
+
+/* ---------------- background ---------------- */
+function hideBgMenu(){ bgmenu.style.display='none'; }
+function requestBg(key){ RN.post('NEEDBG:'+key); }
+window.__setBgPhoto=function(dataUrl,key){
+  var img=new Image();
+  img.onload=function(){
+    snapshot();
+    bgPhotoImg=img;
+    doc.bg={type:'photo',key:key||null};
+    var W=900, H=Math.round(W*(img.height/img.width));
+    if(H>1600){ H=1600; }
+    if(H<400){ H=400; }
+    setDocSize(W,H); render();
+  };
+  img.onerror=function(){ toast('Could not load that photo.'); };
+  img.src=dataUrl;
+};
+window.__provideBg=function(dataUrl){
+  var img=new Image();
+  img.onload=function(){ bgPhotoImg=img; render(); };
+  img.src=dataUrl;
+};
+window.__bgMissing=function(){ toast('Background photo is no longer on this work order - keeping sketch on white.'); doc.bg={type:'blank'}; render(); };
+window.__bgPhotoCancel=function(){};
+
+/* ---------------- save ---------------- */
+function saveSketch(){
+  var keep=sel; sel=-1; render();
+  var jpegB64=cv.toDataURL('image/jpeg',0.92).split(',')[1];
+  sel=keep;
+  var objs=doc.objects.map(function(ob){ var c={}; for(var k in ob){ if(k!=='_img') c[k]=ob[k]; } return c; });
+  var json=JSON.stringify({v:1,bg:doc.bg,w:doc.w,h:doc.h,objects:objs});
+  var finalB64;
+  try{ finalB64=embedSketchData(jpegB64,json); }catch(e){ finalB64=jpegB64; }
+  RN.post('IMAGE:'+finalB64);
+}
+
+/* ---------------- init / load ---------------- */
+function loadInit(){
+  if(INIT&&INIT.jpegB64){
+    var restored=extractSketchData(INIT.jpegB64);
+    if(restored&&restored.v===1){
+      doc.bg=restored.bg||{type:'blank'}; doc.objects=restored.objects||[];
+      setDocSize(restored.w||900,restored.h||1165);
+      if(doc.bg.type==='photo'&&doc.bg.key){ requestBg(doc.bg.key); }
+      else if(doc.bg.type==='photo'){ doc.bg={type:'blank'}; }
+      render();
+      return;
+    }
+    // Legacy flattened note: load as one editable image object on white.
+    var img=new Image();
+    img.onload=function(){
+      var W=900, H=Math.round(W*(img.height/img.width));
+      setDocSize(W,H);
+      var ob={t:'image',x:0,y:0,w:W,h:H,dataUrl:'data:image/jpeg;base64,'+INIT.jpegB64};
+      ob._img=img;
+      doc.objects=[ob];
+      render();
+    };
+    img.src='data:image/jpeg;base64,'+INIT.jpegB64;
+    return;
+  }
+  setDocSize(900,1165); render();
+}
+// Rehydrate image objects after undo/redo or restore (dataUrl kept on object).
+function rehydrateImages(){
+  for(var i=0;i<doc.objects.length;i++){
+    (function(ob){
+      if(ob.t==='image'&&!ob._img&&ob.dataUrl){
+        var img=new Image(); img.onload=function(){ ob._img=img; render(); }; img.src=ob.dataUrl;
+      }
+    })(doc.objects[i]);
+  }
+}
+
+/* ---------------- toolbar wiring ---------------- */
+function setTool(t){
+  state.tool=t;
+  if(t!=='select'){ sel=-1; updateDeleteBtn(); }
+  var ids=['select','pen','line','rect','ellipse','arrow','text','erase'];
+  for(var i=0;i<ids.length;i++) document.getElementById('t-'+ids[i]).classList.toggle('active',ids[i]===t);
+  render();
+}
+function setColor(c,el){
+  state.color=c;
+  var sw=document.querySelectorAll('.swatch');
+  for(var i=0;i<sw.length;i++) sw[i].classList.remove('active');
+  el.classList.add('active');
+  if(sel>=0&&doc.objects[sel]){ snapshot(); doc.objects[sel].color=c; render(); }
+}
+function setWidth(w,id){
+  state.width=w;
+  ['w-s','w-m','w-l'].forEach(function(b){ document.getElementById(b).classList.toggle('active',b===id); });
+  if(sel>=0&&doc.objects[sel]){ snapshot(); var ob=doc.objects[sel]; if(ob.t==='text') ob.size=textSizeForWidth(); else ob.width=w; render(); }
+}
+function updateDeleteBtn(){ document.getElementById('b-delete').style.display = sel>=0 ? 'inline-block':'none'; }
+
+window.addEventListener('DOMContentLoaded',function(){
+  cv=document.getElementById('cv'); ctx=cv.getContext('2d');
+  stageEl=document.getElementById('stage'); textbox=document.getElementById('textbox'); bgmenu=document.getElementById('bgmenu');
+
+  cv.addEventListener('pointerdown',onDown);
+  window.addEventListener('pointermove',onMove,{passive:false});
+  window.addEventListener('pointerup',onUp);
+  window.addEventListener('resize',fitCanvas);
+
+  ['select','pen','line','rect','ellipse','arrow','text','erase'].forEach(function(t){
+    document.getElementById('t-'+t).addEventListener('click',function(){ setTool(t); });
+  });
+  document.getElementById('c0').addEventListener('click',function(){ setColor('#111111',this); });
+  document.getElementById('c1').addEventListener('click',function(){ setColor('#dc2626',this); });
+  document.getElementById('c2').addEventListener('click',function(){ setColor('#2563eb',this); });
+  document.getElementById('c3').addEventListener('click',function(){ setColor('#16a34a',this); });
+  document.getElementById('w-s').addEventListener('click',function(){ setWidth(2.5,'w-s'); });
+  document.getElementById('w-m').addEventListener('click',function(){ setWidth(5,'w-m'); });
+  document.getElementById('w-l').addEventListener('click',function(){ setWidth(9,'w-l'); });
+
+  document.getElementById('b-undo').addEventListener('click',function(){
+    if(!undoStack.length) return;
+    redoStack.push(JSON.stringify({bg:doc.bg,objects:doc.objects}));
+    restore(undoStack.pop()); rehydrateImages();
+  });
+  document.getElementById('b-redo').addEventListener('click',function(){
+    if(!redoStack.length) return;
+    undoStack.push(JSON.stringify({bg:doc.bg,objects:doc.objects}));
+    restore(redoStack.pop()); rehydrateImages();
+  });
+  document.getElementById('b-delete').addEventListener('click',function(){
+    if(sel<0) return; snapshot(); doc.objects.splice(sel,1); sel=-1; updateDeleteBtn(); render();
+  });
+  document.getElementById('b-bg').addEventListener('click',function(){
+    bgmenu.style.display = bgmenu.style.display==='block'?'none':'block';
+    bgmenu.style.left='12px'; bgmenu.style.top='10px';
+  });
+  document.getElementById('bg-blank').addEventListener('click',function(){ snapshot(); doc.bg={type:'blank'}; bgPhotoImg=null; hideBgMenu(); render(); });
+  document.getElementById('bg-grid').addEventListener('click',function(){ snapshot(); doc.bg={type:'grid'}; bgPhotoImg=null; hideBgMenu(); render(); });
+  document.getElementById('bg-photo').addEventListener('click',function(){ hideBgMenu(); RN.post('PICKPHOTO'); });
+  document.getElementById('b-close').addEventListener('click',function(){ RN.post('CLOSE'); });
+  document.getElementById('b-save').addEventListener('click',saveSketch);
+
+  textbox.addEventListener('keydown',function(e){ if(e.key==='Enter'){ e.preventDefault(); commitText(); } });
+  textbox.addEventListener('blur',function(){ if(textbox.style.display==='block') commitText(); });
+
+  // Test/debug hooks (harmless in production)
+  window.__sketch={ doc:function(){return doc;}, save:saveSketch, setTool:setTool,
+    extract:extractSketchData, embed:embedSketchData, undoLen:function(){return undoStack.length;} };
+
+  loadInit();
+});
+</script>
 </body>
 </html>
+
 `;
 
-// Fills SKETCH_HTML's __BASE_IMG__ slot: null for a fresh drawing, or the
-// existing drawn note as a JPEG data URL when editing one.
+// Fills SKETCH_HTML's __INIT_PAYLOAD__ slot: { jpegB64: null } for a fresh
+// drawing, or the existing note's JPEG when editing one. The pad reads the
+// FCGS1 object data embedded in the JPEG (fully re-editable sketch); a JPEG
+// without it (legacy note) loads as one editable image object.
 const buildSketchHtml = (baseB64) =>
-  SKETCH_HTML.replace(
-    '__BASE_IMG__',
-    JSON.stringify(baseB64 ? 'data:image/jpeg;base64,' + baseB64 : null)
-  );
+  SKETCH_HTML.replace('__INIT_PAYLOAD__', JSON.stringify({ jpegB64: baseB64 || null }));
 
 // Residential contract in-field signing surface: full legal name + signature pad.
 // Posts 'CONTRACT_SIGN:' + JSON.stringify({ name, sig }) where sig is a PNG data URL.
@@ -705,6 +1066,9 @@ export default function ViewWorkOrder() {
   const [sketchBaseB64, setSketchBaseB64] = useState(null);
   const [sketchSession, setSketchSession] = useState(0);
   const editingDrawKeyRef = useRef(null);
+  const sketchWebRef = useRef(null);
+  // Background-photo picker for the sketch pad (trace over a site photo)
+  const [sketchPhotoPickerVisible, setSketchPhotoPickerVisible] = useState(false);
 
   // Annotate & Sign existing WO PDF
   const [annotateVisible, setAnnotateVisible] = useState(false);
@@ -1086,6 +1450,24 @@ export default function ViewWorkOrder() {
       setSketchVisible(true);
     } catch (e) {
       Alert.alert('Error', e?.message || 'Could not load the drawing for editing.');
+    }
+  };
+
+  // User picked a WO photo as the sketch background: download, inject.
+  const onSketchPickPhoto = async (item) => {
+    setSketchPhotoPickerVisible(false);
+    try {
+      const target = FileSystem.cacheDirectory + `sketchbg_${Date.now()}`;
+      const dl = await FileSystem.downloadAsync(item.url, target);
+      const b64bg = await FileSystem.readAsStringAsync(dl.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      const mime = /\.png(\?|$)/i.test(item.key) ? 'image/png' : 'image/jpeg';
+      sketchWebRef.current?.injectJavaScript(
+        `window.__setBgPhoto(${JSON.stringify('data:' + mime + ';base64,' + b64bg)}, ${JSON.stringify(item.key)}); true;`
+      );
+    } catch (e) {
+      Alert.alert('Error', e?.message || 'Could not load that photo.');
     }
   };
 
@@ -1602,6 +1984,31 @@ export default function ViewWorkOrder() {
       return;
     }
 
+    // Pad asks to trace over one of this WO's photos
+    if (msg === 'PICKPHOTO') {
+      setSketchPhotoPickerVisible(true);
+      return;
+    }
+
+    // Reopened photo-bg sketch asks for its background by attachment key
+    if (msg.startsWith('NEEDBG:')) {
+      const bgKey = msg.slice(7);
+      try {
+        const target = FileSystem.cacheDirectory + `sketchbg_${Date.now()}`;
+        const dl = await FileSystem.downloadAsync(fileUrl(bgKey), target);
+        const b64bg = await FileSystem.readAsStringAsync(dl.uri, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        const mime = /\.png(\?|$)/i.test(bgKey) ? 'image/png' : 'image/jpeg';
+        sketchWebRef.current?.injectJavaScript(
+          `window.__provideBg(${JSON.stringify('data:' + mime + ';base64,' + b64bg)}); true;`
+        );
+      } catch (e) {
+        sketchWebRef.current?.injectJavaScript('window.__bgMissing(); true;');
+      }
+      return;
+    }
+
     if (msg.startsWith('IMAGE:')) {
       const b64 = msg.slice(6);
       try {
@@ -1611,11 +2018,12 @@ export default function ViewWorkOrder() {
           encoding: FileSystem.EncodingType.Base64,
         });
 
-        const processed = await processImageForUpload(jpgPath);
-
+        // Upload the pad's JPEG untouched: re-encoding would strip the FCGS1
+        // sketch data embedded in it, and the pad already exports at a sane
+        // size (~900px wide, quality 0.92).
         const form = new FormData();
         form.append('photoFile', {
-          uri: processed,
+          uri: jpgPath,
           name: buildAttachmentName({
             workOrderNumberOrId: getIdForFilename(),
             type: 'DRAW',
@@ -2368,6 +2776,7 @@ export default function ViewWorkOrder() {
         <View style={{ flex: 1, backgroundColor: '#000', paddingTop: Platform.OS === 'ios' ? 54 : 10 }}>
           <WebView
             key={sketchSession}
+            ref={sketchWebRef}
             originWhitelist={['*']}
             source={{ html: buildSketchHtml(sketchBaseB64) }}
             javaScriptEnabled
@@ -2378,6 +2787,42 @@ export default function ViewWorkOrder() {
             onMessage={onSketchMessage}
             style={{ flex: 1 }}
           />
+        </View>
+      </Modal>
+
+      {/* Sketch background photo picker */}
+      <Modal
+        visible={sketchPhotoPickerVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSketchPhotoPickerVisible(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: '70%', padding: 16 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <Text style={{ fontSize: 18, fontWeight: '700' }}>Choose a background photo</Text>
+              <TouchableOpacity onPress={() => setSketchPhotoPickerVisible(false)}>
+                <Text style={{ fontSize: 16, fontWeight: '700', color: '#2563EB' }}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+            {imageItems.filter((it) => it.kind !== 'draw').length === 0 ? (
+              <Text style={{ paddingVertical: 20, color: '#666' }}>No photos on this work order yet.</Text>
+            ) : (
+              <FlatList
+                data={imageItems.filter((it) => it.kind !== 'draw')}
+                keyExtractor={(it, i) => `${it.key}-bg-${i}`}
+                numColumns={3}
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={{ flex: 1 / 3, aspectRatio: 1, padding: 4 }}
+                    onPress={() => onSketchPickPhoto(item)}
+                  >
+                    <Image source={{ uri: item.url }} style={{ flex: 1, borderRadius: 8 }} />
+                  </TouchableOpacity>
+                )}
+              />
+            )}
+          </View>
         </View>
       </Modal>
 
