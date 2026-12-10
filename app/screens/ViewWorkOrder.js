@@ -500,12 +500,15 @@ const SKETCH_HTML = `
       const bctx=pageCanvas.getContext('2d');
       bctx.fillStyle='#FFFFFF';
       bctx.fillRect(0,0,W,H);
-      if(baseImg){ try{ bctx.drawImage(baseImg,0,0,W,H); }catch(e){} }
 
       const octx=overlay.getContext('2d');
       octx.lineCap='round';
       octx.lineJoin='round';
       octx.strokeStyle='#000';
+      // When editing, the existing drawing goes on the EDITABLE overlay layer,
+      // so pen/erase/undo/clear treat old strokes exactly like new ones.
+      // Erasing punches through to the white page beneath = true erase.
+      if(baseImg){ try{ octx.drawImage(baseImg,0,0,W,H); }catch(e){} }
 
       state.page={pageCanvas,overlayCanvas:overlay,overlayCtx:octx,strokes:[]};
 
