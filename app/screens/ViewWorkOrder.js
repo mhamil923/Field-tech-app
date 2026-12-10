@@ -102,9 +102,11 @@ const detectKindFromKeyOrUrl = (keyOrUrl) => {
     s.endsWith('.pdf') || s.includes('.pdf?') || s.startsWith('data:application/pdf');
   if (isPdf) return 'pdf';
 
-  // Draw vs Photo (new + legacy)
-  if (s.includes('__draw__') || s.includes('drawnote__') || s.includes('_draw_')) return 'draw';
-  if (s.includes('__photo__') || s.includes('photo__') || s.includes('_photo_')) return 'photo';
+  // Draw vs Photo. Current uploads are named DrawNote-... / Photo-... (hyphens,
+  // from buildAttachmentName) and the server keeps the original name inside the
+  // stored key; the underscore patterns cover legacy uploads.
+  if (s.includes('drawnote') || s.includes('__draw__') || s.includes('_draw_')) return 'draw';
+  if (s.includes('photo-') || s.includes('__photo__') || s.includes('photo__') || s.includes('_photo_')) return 'photo';
 
   return 'image';
 };
