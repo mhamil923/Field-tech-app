@@ -31,6 +31,7 @@ import { useNavigation } from '@react-navigation/native';
 
 import api, { fileUrl } from '../../constants/api';
 import MultiPhotoCamera from '../components/MultiPhotoCamera';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 
@@ -109,6 +110,29 @@ const detectKindFromKeyOrUrl = (keyOrUrl) => {
   if (s.includes('photo-') || s.includes('__photo__') || s.includes('photo__') || s.includes('_photo_')) return 'photo';
 
   return 'image';
+};
+
+/* --------------------------------------------------------------------------
+ * Drawn-note edit window: techs can edit a drawn note for 24 hours after
+ * upload, then it locks (audit trail - no fixing mistakes days later).
+ * Non-tech roles (owner/admin) are never locked. Upload time comes from the
+ * server key's leading epoch stamp, falling back to the filename stamp;
+ * a note with neither (ancient legacy) counts as locked for techs.
+ * -------------------------------------------------------------------------- */
+const DRAW_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const attachmentUploadedAtMs = (key) => {
+  const s = String(key || '');
+  let m = s.match(/(?:^|\/)(\d{13})_/);
+  if (!m) m = s.match(/-(\d{13})\.[a-z0-9]+$/i);
+  return m ? Number(m[1]) : null;
+};
+
+const canEditDrawNote = (key, role) => {
+  if (role && role !== 'tech') return true;
+  const ts = attachmentUploadedAtMs(key);
+  if (ts == null) return false;
+  return Date.now() - ts <= DRAW_EDIT_WINDOW_MS;
 };
 
 /* --------------------------------------------------------------------------
@@ -1069,6 +1093,14 @@ export default function ViewWorkOrder() {
   const sketchWebRef = useRef(null);
   // Background-photo picker for the sketch pad (trace over a site photo)
   const [sketchPhotoPickerVisible, setSketchPhotoPickerVisible] = useState(false);
+  // Logged-in role (saved by LoginScreen); gates the drawn-note edit window.
+  // Unknown role is treated as tech, the restrictive default.
+  const [userRole, setUserRole] = useState(null);
+  useEffect(() => {
+    AsyncStorage.getItem('role')
+      .then((r) => setUserRole(r || 'tech'))
+      .catch(() => setUserRole('tech'));
+  }, []);
 
   // Annotate & Sign existing WO PDF
   const [annotateVisible, setAnnotateVisible] = useState(false);
@@ -1437,6 +1469,10 @@ export default function ViewWorkOrder() {
   // the base layer. On save the new version uploads FIRST, then the old
   // attachment is removed — a failed upload never loses the original.
   const startEditDrawNote = async (item) => {
+    if (!canEditDrawNote(item.key, userRole)) {
+      Alert.alert('Editing locked', 'Drawn notes can only be edited within 24 hours of upload.');
+      return;
+    }
     try {
       const target = FileSystem.cacheDirectory + `drawedit_${Date.now()}.jpg`;
       await FileSystem.downloadAsync(item.url, target);
@@ -2667,13 +2703,25 @@ export default function ViewWorkOrder() {
                       </TouchableOpacity>
 
                       {item.kind === 'draw' ? (
-                        <TouchableOpacity
-                          style={[styles.deleteIcon, { right: 38, backgroundColor: '#2563EB' }]}
-                          onPress={() => startEditDrawNote(item)}
-                          hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
-                        >
-                          <Text style={styles.deleteText}>✎</Text>
-                        </TouchableOpacity>
+                        canEditDrawNote(item.key, userRole) ? (
+                          <TouchableOpacity
+                            style={[styles.deleteIcon, { right: 38, backgroundColor: '#2563EB' }]}
+                            onPress={() => startEditDrawNote(item)}
+                            hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
+                          >
+                            <Text style={styles.deleteText}>✎</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            style={[styles.deleteIcon, { right: 38, backgroundColor: '#4b5563' }]}
+                            onPress={() =>
+                              Alert.alert('Editing locked', 'Drawn notes can only be edited within 24 hours of upload.')
+                            }
+                            hitSlop={{ top: 8, left: 8, right: 8, bottom: 8 }}
+                          >
+                            <Text style={styles.deleteText}>🔒</Text>
+                          </TouchableOpacity>
+                        )
                       ) : null}
 
                       <TouchableOpacity
@@ -2787,42 +2835,40 @@ export default function ViewWorkOrder() {
             onMessage={onSketchMessage}
             style={{ flex: 1 }}
           />
-        </View>
-      </Modal>
 
-      {/* Sketch background photo picker */}
-      <Modal
-        visible={sketchPhotoPickerVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setSketchPhotoPickerVisible(false)}
-      >
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' }}>
-          <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: '70%', padding: 16 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <Text style={{ fontSize: 18, fontWeight: '700' }}>Choose a background photo</Text>
-              <TouchableOpacity onPress={() => setSketchPhotoPickerVisible(false)}>
-                <Text style={{ fontSize: 16, fontWeight: '700', color: '#2563EB' }}>Cancel</Text>
-              </TouchableOpacity>
-            </View>
-            {imageItems.filter((it) => it.kind !== 'draw').length === 0 ? (
-              <Text style={{ paddingVertical: 20, color: '#666' }}>No photos on this work order yet.</Text>
-            ) : (
-              <FlatList
-                data={imageItems.filter((it) => it.kind !== 'draw')}
-                keyExtractor={(it, i) => `${it.key}-bg-${i}`}
-                numColumns={3}
-                renderItem={({ item }) => (
-                  <TouchableOpacity
-                    style={{ flex: 1 / 3, aspectRatio: 1, padding: 4 }}
-                    onPress={() => onSketchPickPhoto(item)}
-                  >
-                    <Image source={{ uri: item.url }} style={{ flex: 1, borderRadius: 8 }} />
+          {/* Background photo picker - rendered INSIDE this modal as an
+              overlay: iOS refuses to present a sibling Modal while another
+              Modal is up, which made the picker appear only after closing
+              the pad. An absolute overlay has no such problem. */}
+          {sketchPhotoPickerVisible && (
+            <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' }}>
+              <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: '70%', padding: 16 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <Text style={{ fontSize: 18, fontWeight: '700' }}>Choose a background photo</Text>
+                  <TouchableOpacity onPress={() => setSketchPhotoPickerVisible(false)}>
+                    <Text style={{ fontSize: 16, fontWeight: '700', color: '#2563EB' }}>Cancel</Text>
                   </TouchableOpacity>
+                </View>
+                {imageItems.filter((it) => it.kind !== 'draw').length === 0 ? (
+                  <Text style={{ paddingVertical: 20, color: '#666' }}>No photos on this work order yet.</Text>
+                ) : (
+                  <FlatList
+                    data={imageItems.filter((it) => it.kind !== 'draw')}
+                    keyExtractor={(it, i) => `${it.key}-bg-${i}`}
+                    numColumns={3}
+                    renderItem={({ item }) => (
+                      <TouchableOpacity
+                        style={{ flex: 1 / 3, aspectRatio: 1, padding: 4 }}
+                        onPress={() => onSketchPickPhoto(item)}
+                      >
+                        <Image source={{ uri: item.url }} style={{ flex: 1, borderRadius: 8 }} />
+                      </TouchableOpacity>
+                    )}
+                  />
                 )}
-              />
-            )}
-          </View>
+              </View>
+            </View>
+          )}
         </View>
       </Modal>
 
